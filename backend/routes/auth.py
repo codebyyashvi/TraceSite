@@ -3,13 +3,14 @@ import hmac
 import os
 import re
 from datetime import datetime, timezone
-from fastapi import APIRouter, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token
 from pydantic import BaseModel
 from pymongo import ReturnDocument
 
 from db import get_users_collection
+from security import create_access_token, get_current_user, serialize_user
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -51,19 +52,20 @@ def verify_password(password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(derived, expected)
 
 
-def serialize_user(user_doc: dict) -> dict:
-    """Convert a MongoDB user document to a safe API response dict."""
+def build_auth_response(user_doc: dict, is_new_user: bool) -> dict:
+    """Build standard auth payload with signed JWT and serialized user."""
     return {
-        "id": str(user_doc["_id"]),
-        "googleId": user_doc.get("googleId"),
-        "email": user_doc["email"],
-        "name": user_doc.get("name", ""),
-        "picture": user_doc.get("picture", ""),
-        "authProvider": user_doc.get("authProvider", "google" if user_doc.get("googleId") else "local"),
-        "emailVerified": user_doc.get("emailVerified", False),
-        "lastLoginAt": user_doc["lastLoginAt"].isoformat() if user_doc.get("lastLoginAt") else None,
-        "createdAt": user_doc["createdAt"].isoformat() if user_doc.get("createdAt") else None,
+        "isNewUser": is_new_user,
+        "accessToken": create_access_token(user_doc),
+        "tokenType": "bearer",
+        "user": serialize_user(user_doc),
     }
+
+
+@router.get("/me")
+def get_me(current_user: dict = Depends(get_current_user)):
+    """Return the authenticated user's profile from the Bearer JWT."""
+    return {"user": current_user}
 
 
 @router.post("/signup")
@@ -114,7 +116,7 @@ def signup(payload: SignupRequest, response: Response):
     doc["_id"] = result.inserted_id
 
     response.status_code = status.HTTP_201_CREATED
-    return {"isNewUser": True, "user": serialize_user(doc)}
+    return build_auth_response(doc, is_new_user=True)
 
 
 @router.post("/login")
@@ -156,7 +158,7 @@ def login(payload: LoginRequest):
         {"$set": {"lastLoginAt": now, "updatedAt": now}},
         return_document=ReturnDocument.AFTER,
     )
-    return {"isNewUser": False, "user": serialize_user(updated_doc)}
+    return build_auth_response(updated_doc, is_new_user=False)
 
 
 @router.post("/google")
@@ -233,4 +235,4 @@ def google_sign_in(payload: GoogleAuthRequest, response: Response):
         user_doc["_id"] = result.inserted_id
 
     response.status_code = status.HTTP_201_CREATED if is_new_user else status.HTTP_200_OK
-    return {"isNewUser": is_new_user, "user": serialize_user(user_doc)}
+    return build_auth_response(user_doc, is_new_user=is_new_user)
