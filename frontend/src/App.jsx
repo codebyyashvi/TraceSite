@@ -159,35 +159,37 @@ function App() {
     setView('home')
   }
 
+  if (user) {
+    return <Dashboard user={user} onLogout={handleLogout} />
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-[#FAF7F2] text-[#1F1A17] antialiased">
       <Navbar
-        user={user}
+        user={null}
         onNavigateHome={navigateHome}
         onOpenAuth={openAuth}
         onLogout={handleLogout}
       />
 
-      {user ? (
-        <Dashboard user={user} onLogout={handleLogout} />
-      ) : view === 'auth' ? (
-        <AuthPage
-          mode={authMode}
-          onSwitchMode={(nextMode) => {
-            setAuthMode(nextMode)
-            setError('')
-          }}
-          onBackHome={navigateHome}
-          onLocalSubmit={handleLocalSubmit}
-          onGoogleSuccess={handleGoogleSuccess}
-          onGoogleError={handleGoogleError}
-          error={error}
-          loading={loading}
-          clientIdConfigured={clientIdConfigured}
-        />
-      ) : (
-        <HomePage onOpenAuth={openAuth} />
-      )}
+        { view === 'auth' ? (
+          <AuthPage
+            mode={authMode}
+            onSwitchMode={(nextMode) => {
+              setAuthMode(nextMode)
+              setError('')
+            }}
+            onBackHome={navigateHome}
+            onLocalSubmit={handleLocalSubmit}
+            onGoogleSuccess={handleGoogleSuccess}
+            onGoogleError={handleGoogleError}
+            error={error}
+            loading={loading}
+            clientIdConfigured={clientIdConfigured}
+          />
+        ) : (
+          <HomePage onOpenAuth={openAuth} />
+        )}
     </div>
   )
 }
