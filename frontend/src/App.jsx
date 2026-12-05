@@ -4,6 +4,7 @@ import { jwtDecode } from 'jwt-decode'
 
 const STORAGE_KEY = 'tracesite_google_auth'
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000'
+const LOCAL_SESSION_TTL_SECONDS = 60 * 60 * 24 * 7
 
 function getInitialUser() {
   try {
@@ -24,11 +25,62 @@ function getInitialUser() {
 
 function App() {
   const [user, setUser] = useState(getInitialUser)
+  const [mode, setMode] = useState('signup')
+  const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const clientIdConfigured = Boolean(import.meta.env.VITE_GOOGLE_CLIENT_ID)
 
-  const handleLoginSuccess = async (credentialResponse) => {
+  const saveSession = (userData, exp) => {
+    const sessionUser = { ...userData, exp }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(sessionUser))
+    setUser(sessionUser)
+  }
+
+  const switchMode = (nextMode) => {
+    setMode(nextMode)
+    setError('')
+    setPassword('')
+  }
+
+  const handleLocalSubmit = async (e) => {
+    e.preventDefault()
+    setError('')
+    setLoading(true)
+
+    const endpoint = mode === 'signup' ? '/api/auth/signup' : '/api/auth/login'
+    const payload =
+      mode === 'signup'
+        ? { name, email, password }
+        : { email, password }
+
+    try {
+      const response = await fetch(`${API_URL}${endpoint}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok || !data?.user) {
+        throw new Error(data?.detail || data?.error || 'Authentication failed.')
+      }
+
+      const exp = Math.floor(Date.now() / 1000) + LOCAL_SESSION_TTL_SECONDS
+      saveSession({ ...data.user, isNewUser: Boolean(data.isNewUser) }, exp)
+      setName('')
+      setEmail('')
+      setPassword('')
+    } catch (err) {
+      setError(err.message || 'Unable to connect to the backend server.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleGoogleSuccess = async (credentialResponse) => {
     setError('')
     if (!credentialResponse?.credential) {
       setError('Google did not return a credential token.')
@@ -39,12 +91,8 @@ function App() {
     try {
       const response = await fetch(`${API_URL}/api/auth/google`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          credential: credentialResponse.credential,
-        }),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ credential: credentialResponse.credential }),
       })
 
       const data = await response.json().catch(() => ({}))
@@ -53,14 +101,7 @@ function App() {
       }
 
       const decoded = jwtDecode(credentialResponse.credential)
-      const userData = {
-        ...data.user,
-        isNewUser: Boolean(data.isNewUser),
-        exp: decoded.exp,
-      }
-
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(userData))
-      setUser(userData)
+      saveSession({ ...data.user, isNewUser: Boolean(data.isNewUser) }, decoded.exp)
     } catch (err) {
       setError(err.message || 'Unable to sign in. Please ensure the backend server is running.')
     } finally {
@@ -68,16 +109,20 @@ function App() {
     }
   }
 
-  const handleLoginError = () => {
+  const handleGoogleError = () => {
     setError('Google sign-in failed or was cancelled. Please try again.')
   }
 
   const handleLogout = () => {
-    googleLogout()
+    if (user?.authProvider === 'google') {
+      googleLogout()
+    }
     localStorage.removeItem(STORAGE_KEY)
     setUser(null)
     setError('')
   }
+
+  const isSignup = mode === 'signup'
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center p-6">
@@ -87,18 +132,20 @@ function App() {
             TraceSite
           </span>
           <h1 className="mt-4 text-2xl font-semibold tracking-tight text-white">
-            {user ? 'Signed in' : 'Sign in to TraceSite'}
+            {user ? 'Signed in' : isSignup ? 'Create account' : 'Sign in'}
           </h1>
           <p className="mt-1.5 text-sm text-slate-400">
             {user
               ? user.isNewUser
                 ? 'Account created and saved to MongoDB.'
-                : 'Your Google account is connected.'
-              : 'Continue with your Google account to access your workspace.'}
+                : 'Welcome back to TraceSite.'
+              : isSignup
+                ? 'Create a new account to get started.'
+                : 'Sign in with your email and password.'}
           </p>
         </div>
 
-        {!clientIdConfigured && (
+        {!clientIdConfigured && !user && (
           <div className="mb-5 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-200">
             Missing <code className="font-mono">VITE_GOOGLE_CLIENT_ID</code> in{' '}
             <code className="font-mono">frontend/.env</code>.
@@ -129,7 +176,7 @@ function App() {
 
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-medium text-white">
-                  {user.name || 'Google User'}
+                  {user.name || 'TraceSite User'}
                 </p>
                 <p className="truncate text-xs text-slate-400">{user.email}</p>
               </div>
@@ -144,21 +191,103 @@ function App() {
             </button>
           </div>
         ) : (
-          <div className="flex flex-col items-center gap-4">
-            {loading ? (
-              <p className="text-sm text-slate-300">Signing in and syncing account...</p>
-            ) : (
-              clientIdConfigured && (
+          <div className="space-y-5">
+            <form onSubmit={handleLocalSubmit} className="space-y-4">
+              {isSignup && (
+                <div>
+                  <label htmlFor="name" className="block text-xs font-medium text-slate-300 mb-1.5">
+                    Name
+                  </label>
+                  <input
+                    id="name"
+                    type="text"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Your name"
+                    disabled={loading}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950/70 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-50"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label htmlFor="email" className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Email
+                </label>
+                <input
+                  id="email"
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  disabled={loading}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950/70 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-50"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="password" className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Password
+                </label>
+                <input
+                  id="password"
+                  type="password"
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="At least 6 characters"
+                  disabled={loading}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950/70 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-50"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 focus:ring-offset-slate-900 disabled:opacity-50"
+              >
+                {loading
+                  ? isSignup
+                    ? 'Creating account...'
+                    : 'Signing in...'
+                  : isSignup
+                    ? 'Create account'
+                    : 'Sign in'}
+              </button>
+            </form>
+
+            <div className="relative flex items-center">
+              <div className="flex-grow border-t border-slate-800" />
+              <span className="mx-3 text-xs uppercase tracking-wider text-slate-500">Or</span>
+              <div className="flex-grow border-t border-slate-800" />
+            </div>
+
+            <div className="flex justify-center">
+              {clientIdConfigured && !loading && (
                 <GoogleLogin
-                  onSuccess={handleLoginSuccess}
-                  onError={handleLoginError}
+                  onSuccess={handleGoogleSuccess}
+                  onError={handleGoogleError}
                   theme="filled_black"
                   size="large"
                   shape="rectangular"
-                  text="signin_with"
+                  text={isSignup ? 'signup_with' : 'signin_with'}
                 />
-              )
-            )}
+              )}
+            </div>
+
+            <p className="text-center text-sm text-slate-400">
+              {isSignup ? 'Already have an account?' : "Don't have an account?"}{' '}
+              <button
+                type="button"
+                onClick={() => switchMode(isSignup ? 'login' : 'signup')}
+                disabled={loading}
+                className="font-medium text-indigo-400 hover:text-indigo-300 focus:outline-none disabled:opacity-50"
+              >
+                {isSignup ? 'Sign in' : 'Sign up'}
+              </button>
+            </p>
           </div>
         )}
       </div>

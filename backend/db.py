@@ -37,5 +37,9 @@ def init_db() -> None:
     client = get_client()
     client.admin.command("ping")
     users = get_users_collection()
-    users.create_index("googleId", unique=True)
+    indexes = users.index_information()
+    google_idx = indexes.get("googleId_1")
+    if google_idx and not google_idx.get("sparse"):
+        users.drop_index("googleId_1")
+    users.create_index("googleId", unique=True, sparse=True)
     users.create_index("email", unique=True)
